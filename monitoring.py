@@ -31,11 +31,11 @@ st.markdown(
 )
 
 st.markdown(
-    '<div class="main-title">📊 SDI Khulsi - Column-wise Summary, Comparison & AI Dashboard</div>',
+    '<div class="main-title">📊 SDI Khulsi - Daily Summary, Comparison & AI Dashboard</div>',
     unsafe_allow_html=True,
 )
 st.markdown(
-    '<div class="sub-title">কলাম ধরে PDF, Excel ও CSV বিশ্লেষণ — OTR, CRR, Portfolio at Risk ও Delinquency Rate-সহ ডুয়াল ফাইল সারসংক্ষেপ ও তুলনা।</div>',
+    '<div class="sub-title">PDF, Excel ও CSV আপলোড করে Borrower Coverage, OTR, CRR, Portfolio at Risk ও Delinquency Rate-সহ সারসংক্ষেপ ও তুলনা দেখুন।</div>',
     unsafe_allow_html=True,
 )
 
@@ -56,7 +56,7 @@ PCT_COLS = set(RISK_COLS)
 
 
 # ------------------------------------------------------------------
-# ১. হেল্পার ও কলাম-ভিত্তিক পার্সিং
+# ১. হেল্পার ফাংশন ও ফাইল পার্সিং
 # ------------------------------------------------------------------
 def clean_num(val):
     if val is None or (isinstance(val, float) and np.isnan(val)):
@@ -64,8 +64,8 @@ def clean_num(val):
     s = str(val).replace(",", "").replace("%", "").strip()
     if s in ("", "-", "None", "nan"):
         return 0.0
-    nums = re.findall(r"-?\d+(?:\.\d+)?", s)
-    return float(nums[0]) if nums else 0.0
+    m = re.findall(r"-?\d+(?:\.\d+)?", s)
+    return float(m[0]) if m else 0.0
 
 
 def avg_nonzero(series):
@@ -74,44 +74,12 @@ def avg_nonzero(series):
     return float(nz.mean()) if len(nz) else 0.0
 
 
-def _build_column_bands(page):
-    """PDF হেডারের শব্দ থেকে কলামের x-সীমানা বের করে"""
-    words = page.extract_words(keep_blank_chars=False)
-    if not words:
-        return []
-
-    header_specs = [
-        ("Borrower Coverage (%)", ["borrower", "coverage"]),
-        ("OTR (%)", ["otr"]),
-        ("CRR (%)", ["crr"]),
-        ("Portfolio at Risk (%)", ["portfolio", "risk"]),
-        ("Delinquency Rate (%)", ["delinquency"]),
-    ]
-
-    anchors = []
-    for target_col, keys in header_specs:
-        matched = [
-            w for w in words
-            if w["top"] < 230 and any(k in w["text"].lower() for k in keys)
-        ]
-        if matched:
-            anchors.append((
-                min(w["x0"] for w in matched),
-                max(w["x1"] for w in matched),
-                target_col,
-            ))
-
-    anchors.sort(key=lambda t: t[0])
-
-    bands = []
-    for i, (x_min, x_max, col_name) in enumerate(anchors):
-        left = (anchors[i - 1][1] + x_min) / 2.0 if i > 0 else x_min - 25
-        right = (x_max + anchors[i + 1][0]) / 2.0 if i + 1 < len(anchors) else x_max + 35
-        bands.append((left, right, col_name))
-    return bands
-
-
 def parse_pdf_columnwise(uploaded_file):
+    """
+    SDI Periodical Monitoring Report PDF থেকে প্রতিটি রো-এর
+    শেষের ৫টি শতাংশ কলাম ডান থেকে বাম দিকে (Right-to-Left) ম্যাপ করে।
+    ক্রম: [Borrower Coverage, OTR, CRR, Portfolio at Risk, Delinquency Rate]
+    """
     rows = []
     report_date = "Unknown Date"
 
@@ -122,55 +90,65 @@ def parse_pdf_columnwise(uploaded_file):
             if dm:
                 report_date = dm.group(1)
 
-            bands = _build_column_bands(page)
-            words = page.extract_words(keep_blank_chars=False)
             tables = page.extract_tables() or []
-
             for tbl in tables:
-                for r in tbl:
-                    if not r or len(r) < 5:
+                for raw_row in tbl:
+                    if not raw_row or len(raw_row) < 10:
                         continue
-                    branch = re.sub(r"\s+", " ", str(r[0] or "").replace("\n", " ")).strip()
-                    if not branch or any(k in branch for k in ["MIS", "Branch", "Name", "4", "Total"]):
+
+                    cells = [
+                        re.sub(r"\s+", " ", str(c or "").replace("\n", " ")).strip()
+                        for c in raw_row
+                    ]
+                    branch = cells[0]
+
+                    if not branch or branch in ("4", "10", "12") or any(
+                        k in branch.lower()
+                        for k in ["mis", "branch", "name", "total", "signature"]
+                    ):
                         continue
+
+                    # ডান দিকের শেষ ৭টি সেল থেকে দশমিক সংখ্যা সংগ্রহ
+                    tail_decimals = []
+                    for c in reversed(cells[-7:]):
+                        found = re.findall(r"\d+\.\d+", c)
+                        for val in reversed(found):
+                            tail_decimals.append(float(val))
+                        if len(tail_decimals) >= 5:
+                            break
+                    tail_decimals.reverse()
+
+                    cov = otr = crr = par = delinq = 0.0
+                    if len(tail_decimals) == 5:
+                        cov, otr, crr, par, delinq = tail_decimals
+                    elif len(tail_decimals) == 4:
+                        cov, otr, par, delinq = tail_decimals
+                    elif len(tail_decimals) == 3:
+                        otr, crr, par = tail_decimals
 
                     def g(idx):
-                        return clean_num(r[idx]) if idx < len(r) else 0.0
+                        return clean_num(cells[idx]) if idx < len(cells) else 0.0
 
-                    row_dict = {
-                        "Branch": branch,
-                        "Cash in Hand": g(2),
-                        "Cash at Bank": g(3),
-                        "Total Member": g(6),
-                        "Savings Realizable": g(7),
-                        "Savings Realized": g(8),
-                        "Savings Withdraw": g(9),
-                        "Savings Balance": g(10),
-                        "Loan Disbursed": g(12),
-                        "Total Due": g(23),
-                        "Loan Outstanding": g(24),
-                    }
-
-                    for col in RISK_COLS:
-                        row_dict[col] = 0.0
-
-                    first_token = branch.split()[0].lower()
-                    b_words = [w for w in words if first_token in w["text"].lower() and w["x0"] < 150]
-                    if b_words and bands:
-                        y0 = b_words[0]["top"] - 6
-                        y1 = y0 + 30
-                        for left, right, col_name in bands:
-                            cell_nums = [
-                                clean_num(w["text"])
-                                for w in words
-                                if y0 <= w["top"] <= y1
-                                and left <= ((w["x0"] + w["x1"]) / 2.0) <= right
-                                and re.fullmatch(r"\d+(?:\.\d+)?", w["text"].strip())
-                            ]
-                            if cell_nums:
-                                row_dict[col_name] = cell_nums[-1]
-
-                    rows.append(row_dict)
+                    rows.append(
+                        {
+                            "Branch": branch,
+                            "Cash in Hand": g(2),
+                            "Cash at Bank": g(3),
+                            "Total Member": g(6),
+                            "Savings Realizable": g(7),
+                            "Savings Realized": g(8),
+                            "Savings Withdraw": g(9),
+                            "Savings Balance": g(10),
+                            "Loan Disbursed": g(12),
+                            "Total Due": g(23),
+                            "Loan Outstanding": g(24),
+                            "Borrower Coverage (%)": cov,
+                            "OTR (%)": otr,
+                            "CRR (%)": crr,
+                            "Portfolio at Risk (%)": par,
+                            "Delinquency Rate (%)": delinq,
+                        }
+                    )
 
     df = pd.DataFrame(rows)
     return (None if df.empty else df), report_date
@@ -189,8 +167,7 @@ def auto_guess_mapping(columns):
     for target, keys in patterns.items():
         found = "-- None --"
         for c in cols:
-            cl = str(c).lower()
-            if any(k in cl for k in keys):
+            if any(k in str(c).lower() for k in keys):
                 found = c
                 break
         guess[target] = found
@@ -199,7 +176,6 @@ def auto_guess_mapping(columns):
 
 def apply_column_mapping(df, mapping):
     out = df.copy()
-    # Branch কলাম নিশ্চিত করা
     if "Branch" not in out.columns and len(out.columns) > 0:
         out = out.rename(columns={out.columns[0]: "Branch"})
 
@@ -247,13 +223,14 @@ def append_total_row(df, label="Total"):
 
 def run_ai_anomaly(df):
     out = df.copy()
-    numeric_feats = [
-        c for c in ["Savings Balance", "Loan Outstanding", "Total Due"] + CORE_RISK_COLS
+    feats = [
+        c
+        for c in ["Savings Balance", "Loan Outstanding", "Total Due"] + CORE_RISK_COLS
         if c in out.columns
     ]
-    if len(out) >= 3 and len(numeric_feats) >= 2:
+    if len(out) >= 3 and len(feats) >= 2:
         model = IsolationForest(contamination=0.2, random_state=42)
-        preds = model.fit_predict(out[numeric_feats].fillna(0))
+        preds = model.fit_predict(out[feats].fillna(0))
         out["AI_Flag"] = ["⚠️ নজরদারি প্রয়োজন" if p == -1 else "✅ স্বাভাবিক" for p in preds]
     else:
         out["AI_Flag"] = "ℹ️ পর্যাপ্ত ডেটা নেই"
@@ -268,21 +245,24 @@ def build_ai_observations(df, title):
         realized = df["Savings Realized"].sum()
         if realizable > 0:
             rate = (realized / realizable) * 100
-            notes.append(f"**সঞ্চয় আদায়ের হার:** ৳ {realized:,.0f} / ৳ {realizable:,.0f} ({rate:.2f}%)।")
+            notes.append(
+                f"**সঞ্চয় আদায়ের হার:** ৳ {realized:,.0f} / ৳ {realizable:,.0f} ({rate:.2f}%)।"
+            )
 
     if {"Cash in Hand", "Cash at Bank", "Savings Balance"}.issubset(df.columns):
         cash = df["Cash in Hand"].sum() + df["Cash at Bank"].sum()
         sav = df["Savings Balance"].sum()
         if sav > 0:
-            notes.append(f"**তারল্য অনুপাত:** মোট ক্যাশ ৳ {cash:,.0f} (সঞ্চয়ের {(cash / sav) * 100:.2f}%)।")
+            notes.append(
+                f"**তারল্য অনুপাত:** মোট ক্যাশ ৳ {cash:,.0f} (সঞ্চয়ের {(cash / sav) * 100:.2f}%)।"
+            )
 
-    risk_labels = [
+    for col, lbl in [
         ("OTR (%)", "OTR"),
         ("CRR (%)", "CRR"),
         ("Portfolio at Risk (%)", "Portfolio at Risk"),
         ("Delinquency Rate (%)", "Delinquency Rate"),
-    ]
-    for col, lbl in risk_labels:
+    ]:
         if col in df.columns and "Branch" in df.columns and (df[col] != 0).any():
             top = df.loc[df[col].idxmax()]
             notes.append(
@@ -293,13 +273,17 @@ def build_ai_observations(df, title):
         zero_mem = df[(df.get("Total Member", 1) == 0) & (df["Loan Outstanding"] > 0)]
         if not zero_mem.empty:
             names = ", ".join(zero_mem["Branch"].astype(str))
-            notes.append(f"**ডেটা অসংগতি:** {names} ব্রাঞ্চে সদস্য সংখ্যা ০ থাকলেও Loan Outstanding আছে।")
+            notes.append(
+                f"**ডেটা অসংগতি:** {names} ব্রাঞ্চে সদস্য সংখ্যা ০ থাকলেও Loan Outstanding আছে।"
+            )
 
     if "AI_Flag" in df.columns:
         flagged = df[df["AI_Flag"].astype(str).str.contains("নজরদারি", na=False)]
         if not flagged.empty:
             names = ", ".join(flagged["Branch"].astype(str))
-            notes.append(f"**AI Anomaly ({title}):** **{names}** ব্রাঞ্চের পোর্টফোলিও প্যাটার্ন আলাদা—যাচাই করুন।")
+            notes.append(
+                f"**AI Anomaly ({title}):** **{names}** ব্রাঞ্চের পোর্টফোলিও প্যাটার্ন গড় থেকে আলাদা—যাচাই করুন।"
+            )
 
     return notes or [f"{title}-এ অতিরিক্ত কোনো অসংগতি পাওয়া যায়নি।"]
 
@@ -331,7 +315,9 @@ def render_mapping_ui(df, title, key_prefix):
         for i, target in enumerate(RISK_COLS):
             default_val = guess.get(target, "-- None --")
             idx = options.index(default_val) if default_val in options else 0
-            mapping[target] = cols[i].selectbox(target, options, index=idx, key=f"{key_prefix}_{target}")
+            mapping[target] = cols[i].selectbox(
+                target, options, index=idx, key=f"{key_prefix}_{target}"
+            )
     return apply_column_mapping(df, mapping)
 
 
@@ -359,12 +345,15 @@ def render_summary(df, label, title):
     )
 
     obs_html = "<br>".join([f"• {x}" for x in build_ai_observations(df_ai, title)])
-    st.markdown(f'<div class="ai-box"><b>🤖 AI বিস্তারিত অবজারভেশন — {title}</b><br>{obs_html}</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="ai-box"><b>🤖 AI বিস্তারিত অবজারভেশন — {title}</b><br>{obs_html}</div>',
+        unsafe_allow_html=True,
+    )
     return df_ai
 
 
 # ------------------------------------------------------------------
-# ৩. সাইডবার ও ডুয়াল ফাইল ফ্লো
+# ৩. সাইডবার ও মূল ড্যাশবোর্ড ফ্লো
 # ------------------------------------------------------------------
 st.sidebar.header("📂 দুটি ফাইল আপলোড করুন")
 f1 = st.sidebar.file_uploader("ফাইল ১ (বেস / পূর্ববর্তী)", type=["pdf", "xlsx", "csv"], key="f1")
@@ -427,7 +416,9 @@ if df1_final is not None and df2_final is not None:
 
     same_check = all(abs(diff[f"{c} (পরিবর্তন)"].sum()) < 1e-6 for c in avail_cols)
     if same_check:
-        st.warning("ফাইল ১ ও ফাইল ২-এর নির্বাচিত কলামগুলোতে কোনো পরিবর্তন পাওয়া যায়নি (উভয় রিপোর্ট সম্ভবত একই তারিখের বা অভিন্ন)।")
+        st.warning(
+            "ফাইল ১ ও ফাইল ২-এর নির্বাচিত কলামগুলোতে কোনো পরিবর্তন পাওয়া যায়নি (উভয় রিপোর্ট সম্ভবত একই তারিখের বা অভিন্ন)।"
+        )
 
 elif f1 is None and f2 is None:
     st.info("বাম পাশের সাইডবার থেকে ফাইল ১ এবং ফাইল ২ আপলোড করুন।")
