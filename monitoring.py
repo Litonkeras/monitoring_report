@@ -6,7 +6,7 @@ import streamlit as st
 from sklearn.ensemble import IsolationForest
 
 st.set_page_config(
-    page_title="SDI Khulsi - Column-wise Monitoring Dashboard",
+    page_title="SDI Khulsi - 1 to 36 Column Monitoring Dashboard",
     page_icon="📊",
     layout="wide",
 )
@@ -14,13 +14,13 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    .main-title { font-size: 28px; font-weight: bold; color: #1E3A8A; margin-bottom: 4px; }
-    .sub-title { font-size: 15px; color: #4B5563; margin-bottom: 18px; }
+    .main-title { font-size: 26px; font-weight: bold; color: #1E3A8A; margin-bottom: 4px; }
+    .sub-title { font-size: 14px; color: #4B5563; margin-bottom: 18px; }
     .ai-box {
         background-color: #F8FAFC;
         border: 1px solid #CBD5E1;
         border-left: 5px solid #1E3A8A;
-        padding: 16px;
+        padding: 15px;
         border-radius: 8px;
         margin-bottom: 14px;
         line-height: 1.65;
@@ -31,33 +31,74 @@ st.markdown(
 )
 
 st.markdown(
-    '<div class="main-title">📊 SDI Khulsi - Daily Summary, Comparison & AI Dashboard</div>',
+    '<div class="main-title">📊 SDI Khulsi - Full 36-Column Monitoring & Comparison Dashboard</div>',
     unsafe_allow_html=True,
 )
 st.markdown(
-    '<div class="sub-title">PDF, Excel ও CSV আপলোড করে Borrower Coverage, OTR, CRR, Portfolio at Risk ও Delinquency Rate-সহ সারসংক্ষেপ ও তুলনা দেখুন।</div>',
+    '<div class="sub-title">কলাম ১ থেকে ৩৬ পর্যন্ত প্রতিটি তথ্য (Sub-column সহ) আলাদাভাবে প্রদর্শন, Total রো, তুলনামূলক চিত্র ও AI বিশ্লেষণ।</div>',
     unsafe_allow_html=True,
 )
 
-RISK_COLS = [
-    "Borrower Coverage (%)",
-    "OTR (%)",
-    "CRR (%)",
-    "Portfolio at Risk (%)",
-    "Delinquency Rate (%)",
+# ১ থেকে ৩৬ নম্বর কলামের নির্দিষ্ট তালিকা (PDF-এর 0..35 ইনডেক্স অনুযায়ী)
+COL_NAMES_1_TO_36 = [
+    "1. SL No",
+    "2. Branch Name",
+    "3. MIS LAG",
+    "4. AIS LAG",
+    "5. Cash in Hand",
+    "6. Cash at Bank",
+    "7. No of Member Admission",
+    "8. No of closed member",
+    "9. Total Current Member",
+    "10. Savings Realizable",
+    "11. Savings Realized",
+    "12. Savings withdraw amount",
+    "13. Savings Balance",
+    "14. No of Loan disbursed (borrower)",
+    "15. No of loan disbursed",
+    "16. Loan Disbursement",
+    "17. No of fully paid loan",
+    "18. Total Current Borrower",
+    "19. Loan Recoverable",
+    "20. Loan Collection (Regular Loan)",
+    "21. Loan Collection (Loan Due)",
+    "22. Loan Collection (Loan Advance)",
+    "23. Loan Collection (Total)",
+    "24. Periodical Due",
+    "25. Current Due",
+    "26. Overdue",
+    "27. Total Due",
+    "28. Outstanding",
+    "29. Due Loan Outstanding",
+    "30. No of regular paying borrower",
+    "31. No of due borrower",
+    "32. Borrower coverage (%)",
+    "33. OTR (%)",
+    "34. CRR (%)",
+    "35. Portfolio at Risk (%)",
+    "36. Delinquency rate (%)",
 ]
-CORE_RISK_COLS = [
-    "OTR (%)",
-    "CRR (%)",
-    "Portfolio at Risk (%)",
-    "Delinquency Rate (%)",
-]
-PCT_COLS = set(RISK_COLS)
+
+BRANCH_COL = "2. Branch Name"
+PCT_COLS = {
+    "32. Borrower coverage (%)",
+    "33. OTR (%)",
+    "34. CRR (%)",
+    "35. Portfolio at Risk (%)",
+    "36. Delinquency rate (%)",
+}
+RISK_COLS_BAD_IF_HIGH = {
+    "24. Periodical Due",
+    "25. Current Due",
+    "26. Overdue",
+    "27. Total Due",
+    "29. Due Loan Outstanding",
+    "31. No of due borrower",
+    "35. Portfolio at Risk (%)",
+    "36. Delinquency rate (%)",
+}
 
 
-# ------------------------------------------------------------------
-# ১. হেল্পার ফাংশন ও ফাইল পার্সিং
-# ------------------------------------------------------------------
 def clean_num(val):
     if val is None or (isinstance(val, float) and np.isnan(val)):
         return 0.0
@@ -74,14 +115,11 @@ def avg_nonzero(series):
     return float(nz.mean()) if len(nz) else 0.0
 
 
-def parse_pdf_columnwise(uploaded_file):
-    """
-    SDI Periodical Monitoring Report PDF থেকে প্রতিটি রো-এর
-    শেষের ৫টি শতাংশ কলাম ডান থেকে বাম দিকে (Right-to-Left) ম্যাপ করে।
-    ক্রম: [Borrower Coverage, OTR, CRR, Portfolio at Risk, Delinquency Rate]
-    """
+def parse_sdi_pdf_1_to_36(uploaded_file):
+    """SDI PDF থেকে ঠিক ৩৬টি কলাম (১–৩৬) এবং PDF-এর মূল Total রো আলাদা করে নেয়"""
     rows = []
     report_date = "Unknown Date"
+    pdf_total_row = None
 
     with pdfplumber.open(uploaded_file) as pdf:
         for page in pdf.pages:
@@ -90,127 +128,71 @@ def parse_pdf_columnwise(uploaded_file):
             if dm:
                 report_date = dm.group(1)
 
-            tables = page.extract_tables() or []
-            for tbl in tables:
+            for tbl in page.extract_tables() or []:
                 for raw_row in tbl:
-                    if not raw_row or len(raw_row) < 10:
+                    if not raw_row or len(raw_row) < 36:
                         continue
 
                     cells = [
                         re.sub(r"\s+", " ", str(c or "").replace("\n", " ")).strip()
                         for c in raw_row
                     ]
-                    branch = cells[0]
 
-                    if not branch or branch in ("4", "10", "12") or any(
-                        k in branch.lower()
-                        for k in ["mis", "branch", "name", "total", "signature"]
-                    ):
+                    sl = cells[0]
+                    branch = cells[1]
+
+                    # হেডার রো ও ক্রমিক নম্বর রো (1, 2, 3... 36) বাদ দেওয়া
+                    if sl == "1" and branch == "2":
+                        continue
+                    if sl.lower() in ("sl no", "") and branch.lower() in ("branch name", ""):
                         continue
 
-                    # ডান দিকের শেষ ৭টি সেল থেকে দশমিক সংখ্যা সংগ্রহ
-                    tail_decimals = []
-                    for c in reversed(cells[-7:]):
-                        found = re.findall(r"\d+\.\d+", c)
-                        for val in reversed(found):
-                            tail_decimals.append(float(val))
-                        if len(tail_decimals) >= 5:
-                            break
-                    tail_decimals.reverse()
+                    record = {}
+                    for i, col_name in enumerate(COL_NAMES_1_TO_36):
+                        if i in (0, 1):
+                            record[col_name] = cells[i]
+                        else:
+                            record[col_name] = clean_num(cells[i])
 
-                    cov = otr = crr = par = delinq = 0.0
-                    if len(tail_decimals) == 5:
-                        cov, otr, crr, par, delinq = tail_decimals
-                    elif len(tail_decimals) == 4:
-                        cov, otr, par, delinq = tail_decimals
-                    elif len(tail_decimals) == 3:
-                        otr, crr, par = tail_decimals
-
-                    def g(idx):
-                        return clean_num(cells[idx]) if idx < len(cells) else 0.0
-
-                    rows.append(
-                        {
-                            "Branch": branch,
-                            "Cash in Hand": g(2),
-                            "Cash at Bank": g(3),
-                            "Total Member": g(6),
-                            "Savings Realizable": g(7),
-                            "Savings Realized": g(8),
-                            "Savings Withdraw": g(9),
-                            "Savings Balance": g(10),
-                            "Loan Disbursed": g(12),
-                            "Total Due": g(23),
-                            "Loan Outstanding": g(24),
-                            "Borrower Coverage (%)": cov,
-                            "OTR (%)": otr,
-                            "CRR (%)": crr,
-                            "Portfolio at Risk (%)": par,
-                            "Delinquency Rate (%)": delinq,
-                        }
-                    )
+                    if branch.lower() == "total":
+                        record[BRANCH_COL] = "Total"
+                        pdf_total_row = record
+                    else:
+                        rows.append(record)
 
     df = pd.DataFrame(rows)
-    return (None if df.empty else df), report_date
+    if df.empty:
+        return None, report_date, None
+    return df, report_date, pdf_total_row
 
 
-def auto_guess_mapping(columns):
-    cols = list(columns)
-    patterns = {
-        "Borrower Coverage (%)": ["coverage", "borrower"],
-        "OTR (%)": ["otr"],
-        "CRR (%)": ["crr"],
-        "Portfolio at Risk (%)": ["portfolio", "par", "risk"],
-        "Delinquency Rate (%)": ["delinquency"],
-    }
-    guess = {}
-    for target, keys in patterns.items():
-        found = "-- None --"
-        for c in cols:
-            if any(k in str(c).lower() for k in keys):
-                found = c
-                break
-        guess[target] = found
-    return guess
-
-
-def apply_column_mapping(df, mapping):
-    out = df.copy()
-    if "Branch" not in out.columns and len(out.columns) > 0:
-        out = out.rename(columns={out.columns[0]: "Branch"})
-
-    for target_col, src_col in mapping.items():
-        if src_col and src_col != "-- None --" and src_col in out.columns:
-            out[target_col] = out[src_col].apply(clean_num)
-        elif target_col not in out.columns:
-            out[target_col] = 0.0
-    return out
-
-
-def load_file(uploaded_file):
+def load_any_file(uploaded_file):
     name = uploaded_file.name.lower()
     if name.endswith(".pdf"):
-        df, dt = parse_pdf_columnwise(uploaded_file)
-        return df, f"{uploaded_file.name} ({dt})"
+        df, dt, pdf_total = parse_sdi_pdf_1_to_36(uploaded_file)
+        return df, f"{uploaded_file.name} ({dt})", pdf_total
     if name.endswith((".xlsx", ".xls")):
-        return pd.read_excel(uploaded_file), uploaded_file.name
+        df = pd.read_excel(uploaded_file)
+        return df, uploaded_file.name, None
     if name.endswith(".csv"):
-        return pd.read_csv(uploaded_file), uploaded_file.name
-    return None, "Unsupported"
+        df = pd.read_csv(uploaded_file)
+        return df, uploaded_file.name, None
+    return None, "Unsupported", None
 
 
-# ------------------------------------------------------------------
-# ২. Total রো, AI বিশ্লেষণ ও কন্ডিশনাল ফরম্যাটিং
-# ------------------------------------------------------------------
-def append_total_row(df, label="Total"):
+def append_total_row(df, label="Total", override_total=None):
     out = df.copy()
     total_row = {}
     for col in out.columns:
-        if col == "Branch":
+        if col == "1. SL No":
+            total_row[col] = ""
+        elif col == BRANCH_COL:
             total_row[col] = f"📌 {label}"
         elif col == "AI_Flag":
             flagged = (out[col].astype(str).str.contains("নজরদারি|⚠️")).sum()
             total_row[col] = f"{flagged} টি ফ্ল্যাগড"
+        elif override_total and col in override_total:
+            total_row[col] = override_total[col]
         elif pd.api.types.is_numeric_dtype(out[col]):
             if col in PCT_COLS or "(%)" in col:
                 total_row[col] = round(avg_nonzero(out[col]), 2)
@@ -225,7 +207,16 @@ def run_ai_anomaly(df):
     out = df.copy()
     feats = [
         c
-        for c in ["Savings Balance", "Loan Outstanding", "Total Due"] + CORE_RISK_COLS
+        for c in [
+            "13. Savings Balance",
+            "26. Overdue",
+            "27. Total Due",
+            "28. Outstanding",
+            "33. OTR (%)",
+            "34. CRR (%)",
+            "35. Portfolio at Risk (%)",
+            "36. Delinquency rate (%)",
+        ]
         if c in out.columns
     ]
     if len(out) >= 3 and len(feats) >= 2:
@@ -237,55 +228,47 @@ def run_ai_anomaly(df):
     return out
 
 
-def build_ai_observations(df, title):
+def build_ai_observations(df, title, pdf_total=None):
     notes = []
 
-    if {"Savings Realizable", "Savings Realized"}.issubset(df.columns):
-        realizable = df["Savings Realizable"].sum()
-        realized = df["Savings Realized"].sum()
-        if realizable > 0:
-            rate = (realized / realizable) * 100
-            notes.append(
-                f"**সঞ্চয় আদায়ের হার:** ৳ {realized:,.0f} / ৳ {realizable:,.0f} ({rate:.2f}%)।"
-            )
+    if {"10. Savings Realizable", "11. Savings Realized"}.issubset(df.columns):
+        r_able = df["10. Savings Realizable"].sum()
+        r_ized = df["11. Savings Realized"].sum()
+        if r_able > 0:
+            notes.append(f"**সঞ্চয় আদায় (কলাম ১১/১০):** ৳ {r_ized:,.0f} / ৳ {r_able:,.0f} ({(r_ized / r_able) * 100:.2f}%)।")
 
-    if {"Cash in Hand", "Cash at Bank", "Savings Balance"}.issubset(df.columns):
-        cash = df["Cash in Hand"].sum() + df["Cash at Bank"].sum()
-        sav = df["Savings Balance"].sum()
-        if sav > 0:
-            notes.append(
-                f"**তারল্য অনুপাত:** মোট ক্যাশ ৳ {cash:,.0f} (সঞ্চয়ের {(cash / sav) * 100:.2f}%)।"
-            )
+    if {"25. Current Due", "26. Overdue", "27. Total Due"}.issubset(df.columns):
+        c_due = df["25. Current Due"].sum()
+        o_due = df["26. Overdue"].sum()
+        t_due = df["27. Total Due"].sum()
+        notes.append(
+            f"**Due বিভাজন (কলাম ২৫, ২৬, ২৭):** Current Due ৳ {c_due:,.0f} + Overdue ৳ {o_due:,.0f} = Total Due ৳ {t_due:,.0f}।"
+        )
 
-    for col, lbl in [
-        ("OTR (%)", "OTR"),
-        ("CRR (%)", "CRR"),
-        ("Portfolio at Risk (%)", "Portfolio at Risk"),
-        ("Delinquency Rate (%)", "Delinquency Rate"),
-    ]:
-        if col in df.columns and "Branch" in df.columns and (df[col] != 0).any():
-            top = df.loc[df[col].idxmax()]
-            notes.append(
-                f"**{lbl}:** গড় **{avg_nonzero(df[col]):.2f}%** | সর্বোচ্চ **{top['Branch']}** ({top[col]:.2f}%)।"
-            )
+    if pdf_total:
+        notes.append(
+            f"**PDF Total (কলাম ৩২–৩৬):** Coverage **{pdf_total['32. Borrower coverage (%)']:.2f}%** | "
+            f"OTR **{pdf_total['33. OTR (%)']:.2f}%** | CRR **{pdf_total['34. CRR (%)']:.2f}%** | "
+            f"PAR **{pdf_total['35. Portfolio at Risk (%)']:.2f}%** | Delinquency **{pdf_total['36. Delinquency rate (%)']:.2f}%**।"
+        )
 
-    if {"Branch", "Loan Outstanding"}.issubset(df.columns):
-        zero_mem = df[(df.get("Total Member", 1) == 0) & (df["Loan Outstanding"] > 0)]
-        if not zero_mem.empty:
-            names = ", ".join(zero_mem["Branch"].astype(str))
-            notes.append(
-                f"**ডেটা অসংগতি:** {names} ব্রাঞ্চে সদস্য সংখ্যা ০ থাকলেও Loan Outstanding আছে।"
-            )
+    if BRANCH_COL in df.columns:
+        for col, lbl in [
+            ("26. Overdue", "Overdue (কলাম ২৬)"),
+            ("35. Portfolio at Risk (%)", "PAR (কলাম ৩৫)"),
+            ("36. Delinquency rate (%)", "Delinquency (কলাম ৩৬)"),
+        ]:
+            if col in df.columns and (df[col] != 0).any():
+                top = df.loc[df[col].idxmax()]
+                notes.append(f"**সর্বোচ্চ {lbl}:** **{top[BRANCH_COL]}** ({top[col]:,.2f})")
 
     if "AI_Flag" in df.columns:
         flagged = df[df["AI_Flag"].astype(str).str.contains("নজরদারি", na=False)]
-        if not flagged.empty:
-            names = ", ".join(flagged["Branch"].astype(str))
-            notes.append(
-                f"**AI Anomaly ({title}):** **{names}** ব্রাঞ্চের পোর্টফোলিও প্যাটার্ন গড় থেকে আলাদা—যাচাই করুন।"
-            )
+        if not flagged.empty and BRANCH_COL in df.columns:
+            names = ", ".join(flagged[BRANCH_COL].astype(str))
+            notes.append(f"**AI Anomaly ({title}):** **{names}** ব্রাঞ্চ আলাদাভাবে পর্যালোচনা করুন।")
 
-    return notes or [f"{title}-এ অতিরিক্ত কোনো অসংগতি পাওয়া যায়নি।"]
+    return notes or [f"{title}-এ অতিরিক্ত কোনো অসংগতি নেই।"]
 
 
 def style_pos(val):
@@ -306,45 +289,30 @@ def style_risk(val):
     return ""
 
 
-def render_mapping_ui(df, title, key_prefix):
-    guess = auto_guess_mapping(df.columns)
-    options = ["-- None --"] + list(df.columns)
-    mapping = {}
-    with st.expander(f"🧭 {title} — কলাম ম্যাপিং (প্রয়োজনে বদলান)"):
-        cols = st.columns(len(RISK_COLS))
-        for i, target in enumerate(RISK_COLS):
-            default_val = guess.get(target, "-- None --")
-            idx = options.index(default_val) if default_val in options else 0
-            mapping[target] = cols[i].selectbox(
-                target, options, index=idx, key=f"{key_prefix}_{target}"
-            )
-    return apply_column_mapping(df, mapping)
-
-
-def render_summary(df, label, title):
+def render_file_section(df, label, title, pdf_total=None):
     df_ai = run_ai_anomaly(df)
     st.subheader(f"📌 {title}-এর সারসংক্ষেপ — {label}")
 
     k1, k2, k3, k4, k5, k6 = st.columns(6)
-    k1.metric("মোট সঞ্চয়", f"৳ {df_ai.get('Savings Balance', pd.Series([0])).sum():,.0f}")
-    k2.metric("মোট ঋণ স্থিতি", f"৳ {df_ai.get('Loan Outstanding', pd.Series([0])).sum():,.0f}")
-    k3.metric("গড় OTR (%)", f"{avg_nonzero(df_ai['OTR (%)']):.2f}%")
-    k4.metric("গড় CRR (%)", f"{avg_nonzero(df_ai['CRR (%)']):.2f}%")
-    k5.metric("গড় PAR (%)", f"{avg_nonzero(df_ai['Portfolio at Risk (%)']):.2f}%")
-    k6.metric("গড় Delinquency (%)", f"{avg_nonzero(df_ai['Delinquency Rate (%)']):.2f}%")
+    k1.metric("13. Savings Balance", f"৳ {df_ai.get('13. Savings Balance', pd.Series([0])).sum():,.0f}")
+    k2.metric("26. Overdue", f"৳ {df_ai.get('26. Overdue', pd.Series([0])).sum():,.0f}")
+    k3.metric("27. Total Due", f"৳ {df_ai.get('27. Total Due', pd.Series([0])).sum():,.0f}")
+    k4.metric("28. Outstanding", f"৳ {df_ai.get('28. Outstanding', pd.Series([0])).sum():,.0f}")
+    k5.metric("33. OTR (%)", f"{(pdf_total['33. OTR (%)'] if pdf_total else avg_nonzero(df_ai.get('33. OTR (%)', pd.Series([0])))):.2f}%")
+    k6.metric("35. PAR (%)", f"{(pdf_total['35. Portfolio at Risk (%)'] if pdf_total else avg_nonzero(df_ai.get('35. Portfolio at Risk (%)', pd.Series([0])))):.2f}%")
 
-    tbl = append_total_row(df_ai, label=f"{title} Total")
+    tbl = append_total_row(df_ai, label=f"{title} Total", override_total=pdf_total)
     st.dataframe(tbl, use_container_width=True, hide_index=True)
 
     st.download_button(
-        label=f"⬇️ {title} সারসংক্ষেপ (CSV)",
+        label=f"⬇️ {title} (কলাম ১–৩৬) CSV ডাউনলোড",
         data=tbl.to_csv(index=False).encode("utf-8-sig"),
-        file_name=f"{title}_summary.csv",
+        file_name=f"{title}_1_to_36.csv",
         mime="text/csv",
         key=f"dl_{title}",
     )
 
-    obs_html = "<br>".join([f"• {x}" for x in build_ai_observations(df_ai, title)])
+    obs_html = "<br>".join([f"• {x}" for x in build_ai_observations(df_ai, title, pdf_total)])
     st.markdown(
         f'<div class="ai-box"><b>🤖 AI বিস্তারিত অবজারভেশন — {title}</b><br>{obs_html}</div>',
         unsafe_allow_html=True,
@@ -353,54 +321,50 @@ def render_summary(df, label, title):
 
 
 # ------------------------------------------------------------------
-# ৩. সাইডবার ও মূল ড্যাশবোর্ড ফ্লো
+# সাইডবার ও ডুয়াল ফাইল ফ্লো
 # ------------------------------------------------------------------
 st.sidebar.header("📂 দুটি ফাইল আপলোড করুন")
 f1 = st.sidebar.file_uploader("ফাইল ১ (বেস / পূর্ববর্তী)", type=["pdf", "xlsx", "csv"], key="f1")
 f2 = st.sidebar.file_uploader("ফাইল ২ (তুলনামূলক / বর্তমান)", type=["pdf", "xlsx", "csv"], key="f2")
 
-df1_final = df2_final = None
+df1 = df2 = None
 lbl1 = lbl2 = ""
+tot1 = tot2 = None
 
 if f1 is not None:
-    raw1, lbl1 = load_file(f1)
-    if raw1 is not None and not raw1.empty:
-        mapped1 = render_mapping_ui(raw1, "ফাইল ১", "m1")
-        df1_final = render_summary(mapped1, lbl1, "ফাইল ১")
+    d1, lbl1, tot1 = load_any_file(f1)
+    if d1 is not None and not d1.empty:
+        df1 = render_file_section(d1, lbl1, "ফাইল ১", tot1)
     else:
-        st.error("ফাইল ১ থেকে ডেটা পড়া যায়নি।")
+        st.error("ফাইল ১ থেকে ৩৬-কলাম ডেটা পড়া যায়নি।")
 
 if f2 is not None:
     st.markdown("---")
-    raw2, lbl2 = load_file(f2)
-    if raw2 is not None and not raw2.empty:
-        mapped2 = render_mapping_ui(raw2, "ফাইল ২", "m2")
-        df2_final = render_summary(mapped2, lbl2, "ফাইল ২")
+    d2, lbl2, tot2 = load_any_file(f2)
+    if d2 is not None and not d2.empty:
+        df2 = render_file_section(d2, lbl2, "ফাইল ২", tot2)
     else:
-        st.error("ফাইল ২ থেকে ডেটা পড়া যায়নি।")
+        st.error("ফাইল ২ থেকে ৩৬-কলাম ডেটা পড়া যায়নি।")
 
-if df1_final is not None and df2_final is not None:
+if df1 is not None and df2 is not None and BRANCH_COL in df1.columns and BRANCH_COL in df2.columns:
     st.markdown("---")
-    st.subheader(f"⚖️ তুলনামূলক চিত্র: {lbl1} বনাম {lbl2}")
+    st.subheader(f"⚖️ তুলনামূলক চিত্র (কলাম ৩–৩৬): {lbl1} বনাম {lbl2}")
 
-    comp_cols = ["Savings Balance", "Loan Outstanding", "Total Due"] + CORE_RISK_COLS
-    avail_cols = [c for c in comp_cols if c in df1_final.columns and c in df2_final.columns]
-
+    numeric_comp = [c for c in COL_NAMES_1_TO_36[2:] if c in df1.columns and c in df2.columns]
     merged = pd.merge(
-        df1_final[["Branch"] + avail_cols],
-        df2_final[["Branch"] + avail_cols],
-        on="Branch",
+        df1[[BRANCH_COL] + numeric_comp],
+        df2[[BRANCH_COL] + numeric_comp],
+        on=BRANCH_COL,
         suffixes=("_F1", "_F2"),
         how="outer",
     ).fillna(0)
 
-    diff = pd.DataFrame({"Branch": merged["Branch"]})
+    diff = pd.DataFrame({BRANCH_COL: merged[BRANCH_COL]})
     pos_cols, risk_cols = [], []
-
-    for c in avail_cols:
-        dcol = f"{c} (পরিবর্তন)"
+    for c in numeric_comp:
+        dcol = f"{c} (Diff)"
         diff[dcol] = merged[f"{c}_F2"] - merged[f"{c}_F1"]
-        if c in ("Portfolio at Risk (%)", "Delinquency Rate (%)", "Total Due"):
+        if c in RISK_COLS_BAD_IF_HIGH:
             risk_cols.append(dcol)
         else:
             pos_cols.append(dcol)
@@ -413,12 +377,6 @@ if df1_final is not None and df2_final is not None:
         styled = styled.map(style_risk, subset=risk_cols)
 
     st.dataframe(styled, use_container_width=True, hide_index=True)
-
-    same_check = all(abs(diff[f"{c} (পরিবর্তন)"].sum()) < 1e-6 for c in avail_cols)
-    if same_check:
-        st.warning(
-            "ফাইল ১ ও ফাইল ২-এর নির্বাচিত কলামগুলোতে কোনো পরিবর্তন পাওয়া যায়নি (উভয় রিপোর্ট সম্ভবত একই তারিখের বা অভিন্ন)।"
-        )
 
 elif f1 is None and f2 is None:
     st.info("বাম পাশের সাইডবার থেকে ফাইল ১ এবং ফাইল ২ আপলোড করুন।")
